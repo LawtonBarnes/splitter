@@ -18,15 +18,17 @@ both ports again), so stopping it is always a safe way back.
 
 Usage: sudo splitter.py [--port1-mode 720x480] [--fps 30]
 """
-import argparse, json, mmap, os, signal, sys, time
+import argparse, fcntl, json, mmap, os, signal, sys, time
 from pathlib import Path
 
 import numpy as np
 import pykms
 
-VERSION = "0.1"
+VERSION = "0.2"
 SHM = Path("/dev/shm")
 FMT = "RG16"     # RGB565, same as fb0 on HIDEF/QUAD
+DRM_IOCTL_SET_MASTER = 0x641E   # _IO('d', 0x1e)
+CHECK_SEC = 0.5                 # how often to make sure we still own both ports
 
 
 def pick_mode(conn, spec):
@@ -119,14 +121,35 @@ def main():
     print(f"SPLITTER: HDMI0 {m0.name}@{m0.vrefresh} <- /dev/fb0 {fw}x{fh}; "
           f"HDMI1 {m1.name}@{m1.vrefresh} <- {SHM}/splitter-1.fb", flush=True)
 
-    req = pykms.AtomicReq(card)
-    for o in outs:
-        blob = o.mode.to_blob(card)
-        o.blob = blob
-        req.add(o.conn, "CRTC_ID", o.crtc.id)
-        req.add(o.crtc, {"ACTIVE": 1, "MODE_ID": blob.id})
-        req.add_plane(o.plane, o.swap(), o.crtc)
-    req.commit_sync(allow_modeset=True)
+    def take_over(why):
+        """(Re)claim DRM master and put both ports on our own CRTCs. Run at
+        start and whenever we lose them: a VT switch (STRINGS launching the
+        next HDMI0 app with `openvt -s`) drops our master and the kernel
+        puts its mirrored fb0 back on both ports (2026-11-28)."""
+        try:
+            fcntl.ioctl(card.fd, DRM_IOCTL_SET_MASTER)
+        except OSError as e:
+            print(f"SPLITTER: set master failed ({e}), retrying", flush=True)
+            return False
+        req = pykms.AtomicReq(card)
+        for o in outs:
+            if not hasattr(o, "blob"):
+                o.blob = o.mode.to_blob(card)
+            req.add(o.conn, "CRTC_ID", o.crtc.id)
+            req.add(o.crtc, {"ACTIVE": 1, "MODE_ID": o.blob.id})
+            req.add_plane(o.plane, o.fbs[o.cur], o.crtc)
+        r = req.commit_sync(allow_modeset=True)
+        print(f"SPLITTER: took the display ({why}), modeset {'ok' if not r else r}", flush=True)
+        return not r
+
+    def still_ours():
+        for o in outs:
+            o.conn.refresh_props()
+            if o.conn.get_prop_value("CRTC_ID") != o.crtc.id:
+                return False
+        return True
+
+    take_over("start")
 
     running = [True]
     signal.signal(signal.SIGTERM, lambda *_: running.__setitem__(0, False))
@@ -135,14 +158,23 @@ def main():
     n, t_stat, busy = 0, time.monotonic(), 0.0
     w0b, w1b = min(fw, outs[0].w) * 2, outs[1].w * 2
     hh0 = min(fh, outs[0].h)
+    last_check = 0.0
     while running[0]:
+        if time.monotonic() - last_check > CHECK_SEC:
+            last_check = time.monotonic()
+            if not still_ours():
+                if not take_over("lost a port"):
+                    time.sleep(1)
+                    continue
         t0 = time.monotonic()
         outs[0].back()[:hh0, :w0b] = fb0[:hh0, :w0b]
         outs[1].back()[:, :w1b] = scr1[:, :w1b]
         req = pykms.AtomicReq(card)
         for o in outs:
             req.add_plane(o.plane, o.swap(), o.crtc)
-        req.commit_sync()
+        r = req.commit_sync()
+        if r:
+            take_over(f"frame commit failed {r}")
         busy += time.monotonic() - t0
         n += 1
         if time.monotonic() - t_stat > 60:
