@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pykms
 
-VERSION = "0.2"
+VERSION = "0.3"
 SHM = Path("/dev/shm")
 FMT = "RG16"     # RGB565, same as fb0 on HIDEF/QUAD
 DRM_IOCTL_SET_MASTER = 0x641E   # _IO('d', 0x1e)
@@ -143,9 +143,16 @@ def main():
         return not r
 
     def still_ours():
+        """Each port still on our CRTC, and each CRTC still running OUR mode
+        (2026-11-28: the kernel's fbdev restore can put its own mode -- 1280x720
+        on the converter -- back on the same CRTC, leaving our 720x480 plane
+        in its top-left corner)."""
         for o in outs:
             o.conn.refresh_props()
+            o.crtc.refresh_props()
             if o.conn.get_prop_value("CRTC_ID") != o.crtc.id:
+                return False
+            if o.crtc.get_prop_value("MODE_ID") != o.blob.id or not o.crtc.get_prop_value("ACTIVE"):
                 return False
         return True
 
