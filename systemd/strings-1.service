@@ -1,0 +1,15 @@
+[Unit]
+Description=STRINGS for SPLITTER screen 1 (the Pi's HDMI1 as its own puppet)
+After=network-online.target splitter.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=metalshop
+Environment=STRINGS_SCREEN=1
+ExecStart=/usr/bin/python3 /opt/strings/strings.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

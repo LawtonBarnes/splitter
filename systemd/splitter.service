@@ -1,0 +1,13 @@
+[Unit]
+Description=SPLITTER -- two HDMI ports, two pictures (HDMI0 = fb0, HDMI1 = /dev/shm screen)
+After=systemd-user-sessions.service
+Before=strings.service strings-1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/splitter/splitter.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
